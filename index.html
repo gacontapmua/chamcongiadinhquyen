@@ -1,0 +1,574 @@
+<script type="text/javascript">
+        var gk_isXlsx = false;
+        var gk_xlsxFileLookup = {};
+        var gk_fileData = {};
+        function filledCell(cell) {
+          return cell !== '' && cell != null;
+        }
+        function loadFileData(filename) {
+        if (gk_isXlsx && gk_xlsxFileLookup[filename]) {
+            try {
+                var workbook = XLSX.read(gk_fileData[filename], { type: 'base64' });
+                var firstSheetName = workbook.SheetNames[0];
+                var worksheet = workbook.Sheets[firstSheetName];
+
+                // Convert sheet to JSON to filter blank rows
+                var jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1, blankrows: false, defval: '' });
+                // Filter out blank rows (rows where all cells are empty, null, or undefined)
+                var filteredData = jsonData.filter(row => row.some(filledCell));
+
+                // Heuristic to find the header row by ignoring rows with fewer filled cells than the next row
+                var headerRowIndex = filteredData.findIndex((row, index) =>
+                  row.filter(filledCell).length >= filteredData[index + 1]?.filter(filledCell).length
+                );
+                // Fallback
+                if (headerRowIndex === -1 || headerRowIndex > 25) {
+                  headerRowIndex = 0;
+                }
+
+                // Convert filtered JSON back to CSV
+                var csv = XLSX.utils.aoa_to_sheet(filteredData.slice(headerRowIndex)); // Create a new sheet from filtered array of arrays
+                csv = XLSX.utils.sheet_to_csv(csv, { header: 1 });
+                return csv;
+            } catch (e) {
+                console.error(e);
+                return "";
+            }
+        }
+        return gk_fileData[filename] || "";
+        }
+        </script><!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hệ thống theo dõi việc nhà</title>
+    <script src="https://www.gstatic.com/firebasejs/10.13.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.13.1/firebase-firestore-compat.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f0f0f0;
+        }
+        h1, h2 {
+            text-align: center;
+            color: #333;
+        }
+        .container {
+            background-color: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .form-group {
+            margin-bottom: 20px;
+            text-align: center;
+        }
+        label {
+            font-weight: bold;
+            margin-right: 10px;
+        }
+        input[type="date"], input[type="text"] {
+            padding: 8px;
+            margin-right: 10px;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 20px;
+        }
+        th, td {
+            padding: 12px;
+            text-align: center;
+            border: 1px solid #ddd;
+        }
+        th {
+            background-color: #4CAF50;
+            color: white;
+        }
+        td {
+            background-color: #fff;
+        }
+        input[type="checkbox"] {
+            width: 18px;
+            height: 18px;
+            cursor: pointer;
+        }
+        button {
+            padding: 8px 16px;
+            background-color: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+            margin: 2px;
+        }
+        button:hover {
+            background-color: #45a049;
+        }
+        button.delete {
+            background-color: #f44336;
+        }
+        button.delete:hover {
+            background-color: #d32f2f;
+        }
+        .summary {
+            margin-top: 40px;
+        }
+        .error {
+            color: red;
+            text-align: center;
+            margin: 10px 0;
+        }
+        .config, .add-task {
+            background-color: #f9f9f9;
+            padding: 10px;
+            border-radius: 4px;
+            margin-bottom: 20px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Hệ thống theo dõi việc nhà</h1>
+        
+        <div class="config">
+            <label for="projectId">Firebase Project ID:</label>
+            <input type="text" id="projectId" placeholder="your-project-id" value="">
+            <button onclick="initFirebase()">Kết nối Firebase</button>
+            <div id="firebaseStatus"></div>
+        </div>
+        
+        <div class="add-task">
+            <label for="newTask">Thêm công việc mới:</label>
+            <input type="text" id="newTask" placeholder="Nhập tên công việc">
+            <button onclick="addNewTask()">Thêm</button>
+        </div>
+        
+        <div class="form-group">
+            <label for="date">Chọn ngày:</label>
+            <input type="date" id="date" value="">
+        </div>
+        
+        <table id="taskTable">
+            <thead>
+                <tr>
+                    <th>Công việc</th>
+                    <th>Mẹ</th>
+                    <th>Ba</th>
+                    <th>Con trai</th>
+                    <th>Thao tác</th>
+                </tr>
+            </thead>
+            <tbody id="taskBody"></tbody>
+        </table>
+        
+        <button onclick="saveRecord()">Lưu</button>
+        <div id="error" class="error"></div>
+        
+        <div class="summary">
+            <h2>Tổng hợp theo khoảng thời gian</h2>
+            <div class="form-group">
+                <label for="rangeStart">Ngày bắt đầu:</label>
+                <input type="date" id="rangeStart" value="">
+                <label for="rangeEnd">Ngày kết thúc:</label>
+                <input type="date" id="rangeEnd" value="">
+                <button onclick="displaySummary()">Hiển thị tổng hợp</button>
+            </div>
+            <table id="summaryTable">
+                <thead>
+                    <tr>
+                        <th>Công việc</th>
+                        <th>Tổng số lần</th>
+                        <th>Mẹ</th>
+                        <th>Ba</th>
+                        <th>Con trai</th>
+                    </tr>
+                </thead>
+                <tbody id="summaryBody"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        const members = ['Mẹ', 'Ba', 'Con trai'];
+        let tasks = [
+            'Rửa chén',
+            'Nấu cơm',
+            'Quét nhà',
+            'Giặt quần áo',
+            'Chà nhà tắm',
+            'Đọc sách',
+            'Xem hoạt hình',
+            'Tập đàn (guitar, piano)',
+            'Học tiếng Anh',
+            'Làm bài tập tiếng Anh',
+            'Làm bài tập tiếng Việt',
+            'Làm bài tập Toán'
+        ];
+        
+        let db = null;
+
+        function initFirebase() {
+            const projectId = document.getElementById('projectId').value.trim();
+            if (!projectId) {
+                showError('Vui lòng nhập Project ID!');
+                return;
+            }
+
+            try {
+                const firebaseConfig = {
+                    apiKey: "AIzaSyDOTyW0cQ-4Zt_Kr2vP1qir87DhX-F3JqA", // Thay bằng API key của bạn
+                    authDomain: `chamconggiadinhquyen.firebaseapp.com`,
+                    projectId: chamconggiadinhquyen,
+                    storageBucket: `chamconggiadinhquyen.firebasestorage.app`,
+                    messagingSenderId: "683384241353", // Thay bằng Sender ID của bạn
+                    appId: "1:683384241353:web:f5ef62df180e4589e62118"
+                };
+
+                firebase.initializeApp(firebaseConfig);
+                db = firebase.firestore();
+                document.getElementById('firebaseStatus').innerHTML = '<span style="color: green;">Kết nối thành công!</span>';
+                showError('Đã kết nối Firebase!', 'green');
+                loadTasks();
+                loadAllRecords();
+            } catch (error) {
+                showError('Lỗi kết nối Firebase: ' + error.message);
+            }
+        }
+
+        function loadTasks() {
+            if (!db) {
+                const savedTasks = JSON.parse(localStorage.getItem('houseworkTasks')) || tasks;
+                tasks = savedTasks;
+                generateTaskTable();
+                loadRecordForDate(document.getElementById('date').value);
+                return;
+            }
+
+            db.collection('config').doc('tasks').get().then((doc) => {
+                if (doc.exists) {
+                    tasks = doc.data().taskList || tasks;
+                }
+                generateTaskTable();
+                loadRecordForDate(document.getElementById('date').value);
+            }).catch((error) => {
+                showError('Lỗi tải danh sách công việc: ' + error.message);
+            });
+        }
+
+        function saveTasks() {
+            if (!db) {
+                localStorage.setItem('houseworkTasks', JSON.stringify(tasks));
+                return;
+            }
+
+            db.collection('config').doc('tasks').set({
+                taskList: tasks,
+                updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+            }).catch((error) => {
+                showError('Lỗi lưu danh sách công việc: ' + error.message);
+            });
+        }
+
+        function addNewTask() {
+            const newTaskInput = document.getElementById('newTask');
+            const newTask = newTaskInput.value.trim();
+            if (!newTask) {
+                showError('Vui lòng nhập tên công việc!');
+                return;
+            }
+            if (tasks.includes(newTask)) {
+                showError('Công việc đã tồn tại!');
+                return;
+            }
+
+            tasks.push(newTask);
+            saveTasks();
+            generateTaskTable();
+            loadRecordForDate(document.getElementById('date').value);
+            newTaskInput.value = '';
+            showError('Đã thêm công việc thành công!', 'green');
+        }
+
+        function editTask(oldTask) {
+            const newTask = prompt('Nhập tên mới cho công việc:', oldTask);
+            if (!newTask || newTask.trim() === '') {
+                showError('Tên công việc không hợp lệ!');
+                return;
+            }
+            if (tasks.includes(newTask.trim())) {
+                showError('Công việc đã tồn tại!');
+                return;
+            }
+
+            const taskIndex = tasks.indexOf(oldTask);
+            tasks[taskIndex] = newTask.trim();
+
+            // Cập nhật dữ liệu trong records
+            if (!db) {
+                let records = JSON.parse(localStorage.getItem('houseworkRecords')) || [];
+                records.forEach(record => {
+                    if (record.tasks[oldTask]) {
+                        record.tasks[newTask.trim()] = record.tasks[oldTask];
+                        delete record.tasks[oldTask];
+                    }
+                });
+                localStorage.setItem('houseworkRecords', JSON.stringify(records));
+            } else {
+                db.collection('records').get().then((querySnapshot) => {
+                    const batch = db.batch();
+                    querySnapshot.forEach((doc) => {
+                        const record = doc.data();
+                        if (record.tasks[oldTask]) {
+                            const newTasks = { ...record.tasks, [newTask.trim()]: record.tasks[oldTask] };
+                            delete newTasks[oldTask];
+                            batch.update(db.collection('records').doc(doc.id), { tasks: newTasks });
+                        }
+                    });
+                    return batch.commit();
+                }).catch((error) => {
+                    showError('Lỗi cập nhật dữ liệu: ' + error.message);
+                });
+            }
+
+            saveTasks();
+            generateTaskTable();
+            loadRecordForDate(document.getElementById('date').value);
+            showError('Đã sửa công việc thành công!', 'green');
+        }
+
+        function deleteTask(task) {
+            if (!confirm(`Bạn có chắc muốn xóa công việc "${task}"?`)) return;
+
+            tasks = tasks.filter(t => t !== task);
+
+            // Xóa công việc khỏi records
+            if (!db) {
+                let records = JSON.parse(localStorage.getItem('houseworkRecords')) || [];
+                records.forEach(record => {
+                    delete record.tasks[task];
+                });
+                localStorage.setItem('houseworkRecords', JSON.stringify(records));
+            } else {
+                db.collection('records').get().then((querySnapshot) => {
+                    const batch = db.batch();
+                    querySnapshot.forEach((doc) => {
+                        const record = doc.data();
+                        if (record.tasks[task]) {
+                            const newTasks = { ...record.tasks };
+                            delete newTasks[task];
+                            batch.update(db.collection('records').doc(doc.id), { tasks: newTasks });
+                        }
+                    });
+                    return batch.commit();
+                }).catch((error) => {
+                    showError('Lỗi xóa dữ liệu: ' + error.message);
+                });
+            }
+
+            saveTasks();
+            generateTaskTable();
+            loadRecordForDate(document.getElementById('date').value);
+            showError('Đã xóa công việc thành công!', 'green');
+        }
+
+        function generateTaskTable() {
+            const tbody = document.getElementById('taskBody');
+            tbody.innerHTML = '';
+            tasks.forEach(task => {
+                const row = document.createElement('tr');
+                let cells = `<td>${task}</td>`;
+                members.forEach(member => {
+                    cells += `<td><input type="checkbox" id="${task.replace(/\s/g, '_')}_${member.replace(/\s/g, '_')}"></td>`;
+                });
+                cells += `<td>
+                    <button onclick="editTask('${task}')">Sửa</button>
+                    <button class="delete" onclick="deleteTask('${task}')">Xóa</button>
+                </td>`;
+                row.innerHTML = cells;
+                tbody.appendChild(row);
+            });
+        }
+
+        function loadRecordForDate(date) {
+            if (!db) {
+                const records = JSON.parse(localStorage.getItem('houseworkRecords')) || [];
+                const record = records.find(r => r.date === date);
+                tasks.forEach(task => {
+                    members.forEach(member => {
+                        const checkbox = document.getElementById(`${task.replace(/\s/g, '_')}_${member.replace(/\s/g, '_')}`);
+                        checkbox.checked = record && record.tasks[task] && record.tasks[task].includes(member);
+                    });
+                });
+                return;
+            }
+
+            db.collection('records').doc(date).get().then((doc) => {
+                if (doc.exists) {
+                    const record = doc.data();
+                    tasks.forEach(task => {
+                        members.forEach(member => {
+                            const checkbox = document.getElementById(`${task.replace(/\s/g, '_')}_${member.replace(/\s/g, '_')}`);
+                            checkbox.checked = record.tasks[task] && record.tasks[task].includes(member);
+                        });
+                    });
+                } else {
+                    tasks.forEach(task => {
+                        members.forEach(member => {
+                            const checkbox = document.getElementById(`${task.replace(/\s/g, '_')}_${member.replace(/\s/g, '_')}`);
+                            checkbox.checked = false;
+                        });
+                    });
+                }
+            }).catch((error) => {
+                showError('Lỗi tải dữ liệu: ' + error.message);
+            });
+        }
+
+        function saveRecord() {
+            const dateInput = document.getElementById('date');
+            const date = dateInput.value;
+            if (!date) {
+                showError('Vui lòng chọn ngày!');
+                return;
+            }
+
+            const newTasks = {};
+            tasks.forEach(task => {
+                newTasks[task] = [];
+                members.forEach(member => {
+                    const checkbox = document.getElementById(`${task.replace(/\s/g, '_')}_${member.replace(/\s/g, '_')}`);
+                    if (checkbox.checked) {
+                        newTasks[task].push(member);
+                    }
+                });
+            });
+
+            const recordData = { date, tasks: newTasks, updatedAt: firebase.firestore.FieldValue.serverTimestamp() };
+
+            if (!db) {
+                let records = JSON.parse(localStorage.getItem('houseworkRecords')) || [];
+                let record = records.find(r => r.date === date);
+                if (record) {
+                    record.tasks = newTasks;
+                } else {
+                    records.push(recordData);
+                }
+                localStorage.setItem('houseworkRecords', JSON.stringify(records));
+                showError('Đã lưu thành công (localStorage)!', 'green');
+                return;
+            }
+
+            db.collection('records').doc(date).set(recordData)
+                .then(() => {
+                    showError('Đã lưu thành công!', 'green');
+                })
+                .catch((error) => {
+                    showError('Lỗi lưu dữ liệu: ' + error.message);
+                });
+        }
+
+        function loadAllRecords() {
+            if (!db) return;
+            db.collection('records').get().then((querySnapshot) => {
+                localStorage.removeItem('houseworkRecords');
+            });
+        }
+
+        function displaySummary() {
+            const rangeStartInput = document.getElementById('rangeStart');
+            const rangeEndInput = document.getElementById('rangeEnd');
+            const rangeStartStr = rangeStartInput.value;
+            const rangeEndStr = rangeEndInput.value;
+
+            if (!rangeStartStr || !rangeEndStr) {
+                showError('Vui lòng chọn cả ngày bắt đầu và ngày kết thúc!');
+                return;
+            }
+
+            const rangeStart = new Date(rangeStartStr);
+            const rangeEnd = new Date(rangeEndStr);
+
+            if (rangeStart > rangeEnd) {
+                showError('Ngày bắt đầu phải trước hoặc bằng ngày kết thúc!');
+                return;
+            }
+
+            if (!db) {
+                const records = JSON.parse(localStorage.getItem('houseworkRecords')) || [];
+                calculateAndDisplaySummary(records, rangeStart, rangeEnd);
+                return;
+            }
+
+            db.collection('records')
+                .where('date', '>=', rangeStartStr)
+                .where('date', '<=', rangeEndStr)
+                .get()
+                .then((querySnapshot) => {
+                    const records = [];
+                    querySnapshot.forEach((doc) => {
+                        records.push(doc.data());
+                    });
+                    calculateAndDisplaySummary(records, rangeStart, rangeEnd);
+                })
+                .catch((error) => {
+                    showError('Lỗi tải dữ liệu tổng hợp: ' + error.message);
+                });
+        }
+
+        function calculateAndDisplaySummary(records, rangeStart, rangeEnd) {
+            const summary = {};
+            tasks.forEach(task => {
+                summary[task] = { total: 0, members: {} };
+                members.forEach(member => summary[task].members[member] = 0);
+            });
+
+            records.forEach(record => {
+                const recordDate = new Date(record.date);
+                if (recordDate >= rangeStart && recordDate <= rangeEnd) {
+                    tasks.forEach(task => {
+                        if (record.tasks[task] && record.tasks[task].length > 0) {
+                            summary[task].total++;
+                            record.tasks[task].forEach(member => {
+                                summary[task].members[member]++;
+                            });
+                        }
+                    });
+                }
+            });
+
+            const tbody = document.getElementById('summaryBody');
+            tbody.innerHTML = '';
+            tasks.forEach(task => {
+                const row = document.createElement('tr');
+                let cells = `<td>${task}</td><td>${summary[task].total}</td>`;
+                members.forEach(member => {
+                    cells += `<td>${summary[task].members[member]}</td>`;
+                });
+                row.innerHTML = cells;
+                tbody.appendChild(row);
+            });
+        }
+
+        function showError(message, color = 'red') {
+            const errorDiv = document.getElementById('error');
+            errorDiv.textContent = message;
+            errorDiv.style.color = color;
+            setTimeout(() => errorDiv.textContent = '', 3000);
+        }
+
+        // Khởi tạo
+        generateTaskTable();
+        const today = new Date().toISOString().split('T')[0];
+        document.getElementById('date').value = today;
+        document.getElementById('rangeStart').value = today;
+        document.getElementById('rangeEnd').value = today;
+        loadRecordForDate(today);
+    </script>
+</body>
+</html>
